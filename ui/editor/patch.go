@@ -301,6 +301,15 @@ type diffPartial struct {
 	oldFile, newFile     []int // and of the files, from 0
 	headers              []string
 	old, new             *Buffer // the texts made of the hunks' lines
+	// oldNoEOL and newNoEOL tell that a file ends without a newline, as
+	// the patch's "\ No newline at end of file" lines say: the texts end
+	// without one either way.
+	oldNoEOL, newNoEOL bool
+	// oldBlank and newBlank tell that a text is of one empty line, which
+	// is empty but a line of the file, while the texts are of the versions
+	// oldVer and newVer SetPatch made (noLines).
+	oldBlank, newBlank bool
+	oldVer, newVer     uint64
 }
 
 // SetPatch shows a file's patch without the files: its hunks' lines,
@@ -311,6 +320,7 @@ type diffPartial struct {
 // colors it: a comment or string the hunk before ends in does not go on
 // into it. A Language.Highlighter of the app's sees the texts whole.
 func (d *DiffState) SetPatch(p FilePatch) {
+	defer d.update()
 	var old, nw strings.Builder
 	pt := &diffPartial{}
 	oldLine, newLine := 0, 0
@@ -326,10 +336,18 @@ func (d *DiffState) SetPatch(p FilePatch) {
 			header += " " + h.Section
 		}
 		pt.headers = append(pt.headers, header)
+		prev := byte(0)
 		for _, l := range h.Lines {
-			if l == "" || l[0] == '\\' {
+			if l != "" && l[0] == '\\' {
+				// Of the line before: an old one, a new one, or both.
+				pt.oldNoEOL = pt.oldNoEOL || prev == '-' || prev == ' '
+				pt.newNoEOL = pt.newNoEOL || prev == '+' || prev == ' '
 				continue
 			}
+			if l == "" {
+				continue
+			}
+			prev = l[0]
 			text := strings.TrimSuffix(l[1:], "\r")
 			if l[0] != '+' {
 				if oldLine > 0 {
@@ -348,11 +366,13 @@ func (d *DiffState) SetPatch(p FilePatch) {
 		}
 	}
 	pt.old, pt.new = NewBuffer(old.String()), NewBuffer(nw.String())
+	pt.oldBlank, pt.newBlank = oldLine == 1 && old.Len() == 0, newLine == 1 && nw.Len() == 0
+	pt.oldVer, pt.newVer = pt.old.Version(), pt.new.Version()
 	pt.old.setRestarts(pt.oldStarts)
 	pt.new.setRestarts(pt.newStarts)
+	d.Editable = false
 	d.showPatch(p, pt.old, pt.new, hunks)
 	d.partial = pt
-	d.Editable = false
 }
 
 // SetPatchFiles shows a file's patch with the files it was made from: Old
@@ -362,6 +382,7 @@ func (d *DiffState) SetPatch(p FilePatch) {
 // and the lines are numbered as in the files. It returns an error, and
 // changes nothing, when the patch is binary or does not make new from old.
 func (d *DiffState) SetPatchFiles(p FilePatch, old, new string) error {
+	defer d.update()
 	got, err := p.Apply(old)
 	if err != nil {
 		return err
@@ -392,7 +413,7 @@ func (d *DiffState) showPatch(p FilePatch, old, new *Buffer, hunks []diff.Hunk) 
 	d.partial = nil
 	d.prepared = diffPrepared{}
 	m := &d.model
-	m.set(d.Old, d.New)
+	m.set(d.Old, d.New, !d.Editable)
 	m.oldText, m.oldVer = d.Old.snapshot()
 	m.newText, m.newVer = d.New.snapshot()
 	m.hunks, m.words = hunks, nil
